@@ -49,7 +49,7 @@ def inspect_page(data,slide,plan,n,info,issues,preview=None):
     out=[]
     editing=bool(plan.get('edits'))
     if not editing:
-        if len(shapes)!=len(page.get('items',[])):issues.append('object count differs from plan')
+        if len(shapes)!=len(page.get('items',[]))+len(page.get('sample_info',{}).get('keep',[])):issues.append('object count differs from plan')
         if plan.get('notes_sources',True):
             for ref in page.get('evidence',[]):
                 cite=Path(ref['source']).name+(' p.'+str(ref['page']) if ref.get('page') else '')+' '+str(ref.get('locator',''))
@@ -106,6 +106,7 @@ def inspect_page(data,slide,plan,n,info,issues,preview=None):
         sizes=set()
         for r in s.findall('.//a:rPr',NS):
             if r.get('sz'):sizes.add(int(r.get('sz'))/100)
+            if 'bold' in item and r.get('b')!=str(int(item['bold'])):issues.append('changed bold '+label)
             if item.get('pt') and r.get('sz')!=str(round(item['pt']*100)):issues.append('changed font size '+label)
             for key in ('latin','ea'):
                 tag=r.find(q('a:'+key))

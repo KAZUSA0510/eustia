@@ -1,6 +1,6 @@
 """Source context, narrative and object-level checks. Only standard library modules."""
 import re, unicodedata
-from decimal import Decimal
+from sheets import number
 from collections import Counter
 
 def clean(s):
@@ -53,12 +53,12 @@ def check_comparison(p,log):
     lk,rk=spec['left'],spec['right']
     left,right=log[lk],log[rk]
     compatible(left,right)
-    a,b=Decimal(left['resolved']),Decimal(right['resolved'])
+    a,b=number(left['resolved']),number(right['resolved'])
     actual='>' if a>b else '<' if a<b else '='
     if spec['relation']!=actual:raise ValueError(f'comparison mismatch {lk} {actual} {rk}')
     if spec.get('difference'):
         diff=log[spec['difference']]
-        if diff.get('op')!='-' or set(diff['args'])!={lk,rk} or Decimal(diff['resolved'])!=abs(a-b):
+        if diff.get('op')!='-' or set(diff['args'])!={lk,rk} or number(diff['resolved'])!=abs(a-b):
             raise ValueError('difference must use the declared pair, larger minus smaller, without rounding')
     return [lk,rk]+([spec['difference']] if spec.get('difference') else [])
 
@@ -80,7 +80,7 @@ def display_issues(p):
                 got=next((u for u in known if tail.startswith(u) and not re.match(r'[A-Za-z/]',tail[len(u):])),None)
                 if got and ALIASES.get(got,got)!=ALIASES.get(unit,unit):
                     issues.append(f"{entry['field']} {k} display unit {got}, expected {unit}")
-            if k!=spec.get('difference') or entry['field'] not in ('claim','text'):continue
+            if k!=spec.get('difference') or entry['field'] not in ('claim','text','notes','uncertainty'):continue
             left,right=[refs[name] for name in (spec['left'],spec['right'])]
             prefix=re.split(r'[。;；!?！？\n]',raw[:match.start()])[-1].casefold()
             labels=[r.get('display_group',r.get('group','')).casefold() for r in (left,right)]
@@ -112,6 +112,10 @@ def bind_positions(raw,expanded):
         if k in raw:add(raw[k],expanded[k],k)
     for i,(src,dst) in enumerate(zip(raw.get('items',[]),expanded.get('items',[]))):
         if 'text' in src:add(src['text'],dst['text'],'text',item=i)
+        for j,pairs in enumerate(src.get('series',[])):
+            for n,(label,value) in enumerate(pairs):
+                x,y=dst['series'][j][n]
+                add(value,y,'point',item=i,series=j,point=n,label=x)
         for r,row in enumerate(src.get('table',[])):
             for c,cell in enumerate(row):
                 add(cell,dst['table'][r][c],'cell',item=i,row=r,col=c,
@@ -133,6 +137,14 @@ def positions(p):
                     head=ref.get('display_header',ref.get('header',x['header']))
                     if c and clean(t[r][0])!=clean(label):issues.append(f'{where} expected row {label}, got {t[r][0]}')
                     if r and clean(t[0][c])!=clean(head):issues.append(f'{where} expected header {head}, got {t[0][c]}')
+            elif k=='point':
+                item=p['items'][x['item']]
+                label,value=item['series'][x['series']][x['point']]
+                for name in keys:
+                    ref=p['bound_values'][name]
+                    expected=ref.get('display_group',ref.get('group',x['label']))
+                    if clean(label)!=clean(expected):
+                        issues.append(f'{where} expected category {expected}, got {label}')
             elif k=='text':value=p['items'][x['item']]['text']
             else:value=p[k]
             if clean(value)!=clean(x['expected']):issues.append('changed bound '+where)
@@ -147,7 +159,7 @@ def outline(plan):
         if title:titles[clean(title)]+=1
         notes=p.get('notes','')
         seconds=round(len(re.findall(r'[\u3400-\u9fff]',notes))*60/260+len(re.findall(r'[a-zA-Z0-9]+(?:[-.][a-zA-Z0-9]+)*',notes))*60/135,1)
-        hints=[];budget=p.get('seconds') or 0
+        hints=[];budget=p.get('seconds') if type(p.get('seconds')) in (float,int) else 0
         if not p.get('role'):hints.append('assign slide role')
         if title and clean(title).lower() in {'methods','results','discussion','conclusion','研究结果','结果','实验结果','方法','结论','讨论'}:hints.append('replace topic heading with supported takeaway if allowed')
         if seconds>budget*1.2 and budget:hints.append('rehearse or shorten notes')

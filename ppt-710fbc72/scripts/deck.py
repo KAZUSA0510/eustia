@@ -18,7 +18,15 @@ def q(name):
 def add(parent,tag,**attrs):
     return ET.SubElement(parent,q(tag),{k:str(v) for k,v in attrs.items()})
 def root(name): return ET.Element(q(name))
-def xml(n): return ET.tostring(n,encoding='utf-8',xml_declaration=True)
+def xml(n):
+    # Match Office's unprefixed OPC manifests, including their unqualified attributes.
+    if n.tag in (q('ct:Types'),q('rel:Relationships')):
+        n=deepcopy(n)
+        prefix=n.tag.split('}')[0]+'}'
+        for entry in n.iter():
+            if entry.tag.startswith(prefix):entry.tag=entry.tag[len(prefix):]
+        n.set('xmlns',prefix[1:-1])
+    return ET.tostring(n,encoding='utf-8',xml_declaration=True)
 def parse(x): return ET.fromstring(x)
 def save(path,obj):
     f=Path(path); temp=f.with_suffix(f.suffix+'.tmp')
@@ -62,7 +70,11 @@ def inventory(d):
             item={'name':nv.get('name'),'id':nv.get('id'),'box':pct(rect(s)),'kind':s.tag.split('}')[-1]}
             if f.startswith(('ppt/slides/','ppt/notesSlides/')):
                 item['text']=text(s)
+                item['chart_parts']=[relations(d,f).get(k.get(q('r:id'))) for k in s.iter() if k.tag.endswith('}chart')]
+                item['alt']=nv.get('descr','')
+                item['crop']=[r.attrib for r in s.iter(q('a:srcRect'))]
                 item['media']=[relations(d,f).get(k.get(q('r:embed'))) for k in s.iter(q('a:blip'))]
+                item['media_sha256']=[sha(d[k]) if k in d else None for k in item['media']]
                 item['rows']=[[text(c) for c in row.findall('a:tc',NS)] for row in s.findall('.//a:tbl/a:tr',NS)]
             if ph is not None: item.update(idx=int(ph.get('idx','0')),type=ph.get('type','obj'),ph=ph.attrib)
             elif 'text' not in item:item['text']=text(s)[:150]
@@ -72,7 +84,7 @@ def inventory(d):
     for e in pres.findall('p:sldMasterIdLst/p:sldMasterId',NS):
         m=rr[e.get(q('r:id'))]; master=parse(d[m]); shapes=listing(m)
         theme=next((t for t in relations(d,m).values() if '/theme/' in t),None)
-        info={'theme':theme,'shapes':shapes,'styles':{}}
+        info={'theme':theme,'shapes':shapes,'styles':{},'color_map':master.find(q('p:clrMap')).attrib if master.find(q('p:clrMap')) is not None else {}}
         for role in ('titleStyle','bodyStyle','otherStyle'):
             r=master.find(f'p:txStyles/p:{role}/a:lvl1pPr/a:defRPr',NS)
             if r is not None: info['styles'][role]={'pt':int(r.get('sz','0'))/100,'attributes':r.attrib}
@@ -85,9 +97,9 @@ def inventory(d):
             f=relations(d,m)[t.get(q('r:id'))]; z=parse(d[f]); slots=listing(f)
             for s in slots:
                 if 'idx' not in s or s['box']: continue
-                typ={'ctrTitle':'title','obj':'body','subTitle':'body','pic':'body','tbl':'body'}.get(s['type'],s['type'])
+                typ={'ctrTitle':'title','obj':'body','subTitle':'body','pic':'body','tbl':'body','chart':'body','dgm':'body','media':'body'}.get(s['type'],s['type'])
                 s['box']=next((a['box'] for a in shapes if a.get('type')==typ),None)
-            layouts[re.search(r'(\d+)\.xml$',f).group(1) if re.search(r'\d+\.xml$',f) else f]={'path':f,'master':m,'name':z.find(q('p:cSld')).get('name'),'kind':z.get('type'),'slots':slots}
+            layouts[re.search(r'(\d+)\.xml$',f).group(1) if re.search(r'\d+\.xml$',f) else f]={'path':f,'master':m,'name':z.find(q('p:cSld')).get('name'),'kind':z.get('type'),'slots':slots,'show_master':z.get('showMasterSp','1') not in ('0','false')}
     slides=[]
     for e in pres.findall('p:sldIdLst/p:sldId',NS):
         f=rr[e.get(q('r:id'))]; rel=relations(d,f)
@@ -174,7 +186,7 @@ def picture(tr,i,name,ph,box,rid,alt):
     add(add(b,'a:stretch'),'a:fillRect')
     sp=add(s,'p:spPr');transform(sp,box);add(add(sp,'a:prstGeom',prst='rect'),'a:avLst')
 def checks(item,box):
-    if 'pt' not in item: return []
+    if 'pt' not in item or 'chart' in item or 'image' in item or 'native' in item: return []
     def lines(s,w):
         return sum(max(1,math.ceil(sum(1 if unicodedata.east_asian_width(c) in 'WF' else .56 for c in line)*item['pt']/max(1,w-14))) for line in str(s).split('\n'))
     width,height=[x/12700 for x in box[2:]]
@@ -189,7 +201,7 @@ def checks(item,box):
 def graft(item,d,ct,sr,f,tr,i,name,ph,b):
     """Copy selected native table/chart with its embedded data, never a full slide."""
     take=item['native']; source=package(take['file'])
-    if take['frame']<1 or take['page']<1:raise ValueError('native page and frame must be one-based')
+    if any(type(take[k]) is not int or take[k]<1 for k in ('page','frame')):raise ValueError('page and frame are one-based')
     srcslide=inventory(source)['slides'][take['page']-1]['path']
     frames=parse(source[srcslide]).findall('p:cSld/p:spTree/p:graphicFrame',NS)
     node=deepcopy(frames[take['frame']-1])
@@ -228,14 +240,45 @@ def graft(item,d,ct,sr,f,tr,i,name,ph,b):
             parts=tbl.findall(path,NS); total=sum(int(z.get(attr)) for z in parts)
             for z in parts:z.set(attr,str(round(int(z.get(attr))*span/total)))
     frame.extend(list(node))
-    return dict(mode='native',source=take,source_part=srcslide,dependencies=copied)
+    return dict(mode='native',source=take,source_sha256=sha(Path(take['file']).read_bytes()),source_part=srcslide,dependencies=copied)
 
+
+def notes_master(d,pres,rel,inv,content):
+    nm=next((v for v in relations(d,P).values() if '/notesMasters/' in v),None)
+    if not nm:
+        nm='ppt/notesMasters/notesMaster1.xml'
+        n,tr=tree('notesMaster')
+        shape(tr,2,'Slide',dict(type='sldImg'),[600000,450000,5600000,3150000],None,{})
+        shape(tr,3,'Notes',dict(type='body',idx='1'),[600000,3800000,5600000,4600000],None,{})
+        add(n,'p:clrMap',bg1='lt1',bg2='lt2',tx1='dk1',tx2='dk2',**{k:k for k in ['accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink']})
+        add(n,'p:notesStyle')
+        d[nm]=xml(n);nr=root('rel:Relationships')
+        theme=next(iter(inv['masters'].values()))['theme']
+        if theme: link(nr,nm,theme,'theme')
+        d[rp(nm)]=xml(nr);content(nm,'notesMaster')
+        nl=pres.find(q('p:notesMasterIdLst'))
+        if nl is None:nl=root('p:notesMasterIdLst');pres.insert(1,nl)
+        add(nl,'p:notesMasterId',**{q('r:id'):link(rel,P,nm,'notesMaster')})
+    return nm
+
+def notes_text(plan,page):
+    cue=page['notes']
+    if plan.get('notes_sources',True):
+        cue+='\n\n'+'\n'.join(Path(a['source']).name+(' p.'+str(a['page']) if a.get('page') else '')+' '+str(a['locator']) for a in page['evidence'])
+    if page.get('uncertainty'): cue+='\n'+str(page['uncertainty'])
+    return cue
 
 def build(plan,out):
     src=Path(plan['template'])
     if out.resolve() in [Path(plan[k]).resolve() for k in ('template','start') if plan.get(k)]:
         raise ValueError('Output must be a new file, separate from all originals')
     d=package(src); inv=inventory(d); size=inv['size_emu']
+    if any(k.startswith('_xmlsignatures/') or k.lower().endswith('vbaproject.bin') for k in d):
+        raise ValueError('use an unsigned, macro-free copy')
+    for key in ('template','start'):
+        if plan.get(key+'_sha256') and sha(Path(plan[key]).read_bytes())!=plan[key+'_sha256']:
+            raise ValueError('wrong '+key+' version')
+    raw_template=d.copy()
     pres=parse(d[P]); rel=parse(d[rp(P)]); ct=parse(d[CT])
     report={'template':str(src),'sha256':sha(src.read_bytes()),'size_emu':size,'pages':[]}
     def content(f,suffix):
@@ -258,24 +301,12 @@ def build(plan,out):
     for r in list(pkgrel):
         if r.get('Type').endswith('/thumbnail'): pkgrel.remove(r)
     d['_rels/.rels']=xml(pkgrel)
-    nm=next((v for v in relations(d,P).values() if '/notesMasters/' in v),None)
-    if not nm:
-        nm='ppt/notesMasters/notesMaster1.xml'
-        n,tr=tree('notesMaster')
-        shape(tr,2,'Slide',dict(type='sldImg'),[600000,450000,5600000,3150000],None,{})
-        shape(tr,3,'Notes',dict(type='body',idx='1'),[600000,3800000,5600000,4600000],None,{})
-        add(n,'p:clrMap',bg1='lt1',bg2='lt2',tx1='dk1',tx2='dk2',**{k:k for k in ['accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink']})
-        add(n,'p:notesStyle')
-        d[nm]=xml(n);nr=root('rel:Relationships')
-        theme=next(iter(inv['masters'].values()))['theme']
-        if theme: link(nr,nm,theme,'theme')
-        d[rp(nm)]=xml(nr);content(nm,'notesMaster')
-        nl=root('p:notesMasterIdLst');pres.insert(1,nl)
-        add(nl,'p:notesMasterId',**{q('r:id'):link(rel,P,nm,'notesMaster')})
+    nm=notes_master(d,pres,rel,inv,content)
     ids=root('p:sldIdLst');pres.insert(list(pres).index(pres.find(q('p:sldSz'))),ids)
     assert plan['pages'], 'empty plan'
     for j,page in enumerate(plan['pages'],1):
-        if str(page['layout']) not in inv['layouts']:raise ValueError(f"page {j} layout {page['layout']} missing, choose from {list(inv['layouts'])}")
+        if str(page['layout']) not in inv['layouts']:
+            raise ValueError(f"page {j} layout {page['layout']} missing, choose from {list(inv['layouts'])}")
         layout=inv['layouts'][str(page['layout'])]
         slots={s['idx']:s for s in layout['slots'] if 'idx' in s}
         f='ppt/slides/slide%d.xml'%j; nf='ppt/notesSlides/notesSlide%d.xml'%j
@@ -284,6 +315,9 @@ def build(plan,out):
         link(sr,f,layout['path'],'slideLayout');link(sr,f,nf,'notesSlide')
         rec={'page':j,'layout':layout['path'],'master':layout['master'],'items':[],'flags':[],'hints':[]}
         report['pages'].append(rec); seen=set()
+        if page.get('sample_info'):
+            from sample import copy_parts
+            copy_parts(raw_template,page,s,tr,sr,f,rec)
         for i,raw in enumerate(page['items'],2):
             name=raw['role']; it={**plan.get('styles',{}).get(name,{}),**raw}
             idx=it.get('idx'); slot=slots.get(idx)
@@ -297,11 +331,20 @@ def build(plan,out):
                 left=region[0];right=100-left-region[2]
                 if (slot['type']=='sldNum' and right>20) or (slot['type']!='sldNum' and region[2]>=55 and abs(left-right)>18):
                     rec['hints'].append(f'{name} inherited margins L={left:.1f}% R={right:.1f}%, inspect layout aspect ratio or intentional asymmetry')
+            from layout import hits,obstacles
+            blocks=obstacles(inv,layout,dict(reserve=plan.get('reserve',[])+page.get('reserve',[])))
+            if any(hits(region,z,size) for z in blocks):
+                rec['flags'].append(name+': intersects a reserved area or template mark')
+            if 'image' in it and not it.get('alt'):rec['flags'].append(name+': identify panel and caption')
             b=[round(x*y/100) for x,y in zip(region,size*2)]
-            if 'image' in it and it.get('alt') is None:rec['flags'].append(name+': identify panel and caption')
             if min(b[2:])<=0 or min(b[:2])<0 or any(b[k]+b[k+2]>size[k]+500 for k in (0,1)): raise ValueError(f'page {j} out of bounds {region}')
             meta=dict(id=i,role=name,idx=idx,box=region,pt=it.get('pt','inherit'),mode='override' if 'box' in it else 'inherit')
-            if 'native' in it:
+            if sum(k in it for k in ('native','chart','image','table','text'))!=1 and name!='folio':
+                raise ValueError(f'page {j} {name}: supply exactly one content kind')
+            if 'chart' in it:
+                from charts import create
+                meta.update(create(it,d,ct,sr,f,tr,i,name,ph,b,page['evidence']))
+            elif 'native' in it:
                 meta.update(graft(it,d,ct,sr,f,tr,i,name,ph,b))
             elif 'image' in it:
                 blob=Path(it['image']).read_bytes()
@@ -330,10 +373,7 @@ def build(plan,out):
         n,nt=tree('notes'); nr=root('rel:Relationships')
         link(nr,nf,nm,'notesMaster');link(nr,nf,f,'slide')
         shape(nt,2,'Slide Image',dict(type='sldImg'),None,None,{})
-        cue=page['notes']
-        if plan.get('notes_sources',True):
-            cue+='\n\n'+'\n'.join(Path(a['source']).name+(' p.'+str(a['page']) if a.get('page') else '')+' '+str(a['locator']) for a in page['evidence'])
-        if page.get('uncertainty'): cue+='\n'+str(page['uncertainty'])
+        cue=notes_text(plan,page)
         shape(nt,3,'Speaker Notes',dict(type='body',idx='1'),None,cue,{})
         d[nf]=xml(n);d[rp(nf)]=xml(nr);content(nf,'notesSlide')
     d[P]=xml(pres);d[rp(P)]=xml(rel)

@@ -24,6 +24,11 @@ def render(ppt):
 def readpages(path):
     if pdf:
         with pdf.open(path) as d: return [p.get_text() for p in d]
+    if not shutil.which('pdftotext'):
+        try:
+            import pdfplumber
+        except ImportError as e:raise RuntimeError('need PyMuPDF, pdftotext or pdfplumber to read PDF') from e
+        with pdfplumber.open(path) as d:return [p.extract_text() or '' for p in d.pages]
     raw=sp.run(['pdftotext','-layout',str(path),'-'],stdout=sp.PIPE,stderr=sp.PIPE,check=True,timeout=90)
     pages=raw.stdout.decode('utf8',errors='replace').split('\f')
     if pages and not pages[-1].strip():pages.pop()
@@ -54,6 +59,18 @@ def crop(path,page,coords,out):
         print(record)
 def inspect_pdf(f,folder):
     if not pdf:
+        if any(not shutil.which(k) for k in ('pdftotext','pdftoppm','pdfinfo')):
+            import pdfplumber
+            out=[]
+            with pdfplumber.open(f) as doc:
+                for i,p in enumerate(doc.pages,1):
+                    p.to_image(width=1440).save(str(folder/f'page-{i:03}.png'),format='PNG',quantize=False)
+                    spans=p.extract_words(line_dir_rotated='ltr',char_dir_rotated='btt')
+                    words=[[t['x0'],t['top'],t['x1'],t['bottom'],t['text']] for t in spans]
+                    out.append(dict(text=p.extract_text() or '',words=words,size_pt=[p.width,p.height],
+                                    fonts=sorted(set(str(t.get('fontname','')) for t in p.chars)),
+                                    reader='pdfplumber',visual_check='manual'))
+            return out
         pages=readpages(f)
         n=int(re.search(r'Pages:\s+(\d+)',cmd(['pdfinfo',f])).group(1))
         cmd(['pdftoppm','-scale-to','1440','-png',f,folder/'page'],160)
@@ -78,7 +95,8 @@ def inspect_pdf(f,folder):
                      min_pt=round(min((s['size'] for s in spans),default=0),1),
                      images=[list(img['bbox']) for img in p.get_image_info()],
                      edges=[s['text'][:60] for s in spans if not (p.rect+(-2,-2,2,2)).contains(pdf.Rect(s['bbox']))])
-            rec['spans']=[{k:s[k] for k in ('bbox','font','size')} for s in spans]
+            from legibility import measure
+            rec['spans']=[measure(s,pic,scale) for s in spans]
             rec['words']=[w[:5] for w in p.get_text('words')]
             out.append(rec)
     return out
@@ -111,6 +129,71 @@ def check_pdf_cells(tree,preview,issues):
             y+=height
     return tables
 
+def check_pdf_charts(tree,preview,plan_page,issues):
+    """For native category charts, check words inside the frame, not global matches."""
+    from checks import clean
+    from sheets import number
+    from charts import C
+    frames=[s for s in tree.findall('p:cSld/p:spTree/p:graphicFrame',NS) if s.find('.//'+C+'chart') is not None]
+    specs=[v for v in plan_page.get('items',[]) if 'series' in v or 'chart' in v]
+    results=[]
+    for j,frame in enumerate(frames):
+        ident=frame.find('p:nvGraphicFramePr/p:cNvPr',NS).get('id')
+        rec=dict(id=ident,measured=[],manual=[]);results.append(rec)
+        prefix=f'PDF chart {ident} '
+        if not rect(frame) or not preview.get('words'):
+            issues.append(prefix+'cannot measure labels');continue
+        x,y,w,h=[v/12700 for v in rect(frame)]
+        inside=[(clean(t),(l+r)/2,(b+a)/2) for l,a,r,b,t in preview['words']
+                if x-2<=(l+r)/2<=x+w+2 and y-2<=(a+b)/2<=y+h+2]
+        rec['words']=inside
+        if not inside:issues.append(prefix+'empty frame or rasterized text');continue
+        if j>=len(specs):
+            rec['manual'].append('no matching declared series');continue
+        item=specs[j];kind=item.get('chart')
+        if not item.get('series') or not kind:
+            rec['manual'].append('inspect original axis, categories and data labels');continue
+        alltext=''.join(t[0] for t in inside)
+        for key in ('axis','category'):
+            if item.get(key) and clean(item[key]) not in alltext:issues.append(prefix+'check '+key+' '+item[key])
+        if len(item['series'])>1 or item.get('legend'):
+            for name in item.get('names',[]):
+                if clean(name) not in alltext:issues.append(prefix+'legend '+str(name))
+        # Follow aligned label centers. Do not treat tick labels elsewhere as observations.
+        pairs=item['series'][0];coord=2 if kind=='bar' else 1;direction=-1 if coord==2 else 1
+        marks=[]
+        for name,val in pairs:
+            key=clean(name)
+            if key not in alltext:issues.append(prefix+'missing category '+key)
+            hits=[t for t in inside if t[0]==key]
+            if len(hits)!=1:
+                rec['manual'].append('inspect split or ambiguous category '+key);marks.append(None)
+            else:marks.append(hits[0][coord])
+        if any(v is None for v in marks):continue
+        if any(direction*(b-a)<=0 for a,b in zip(marks,marks[1:])):
+            issues.append(prefix+'category order');continue
+        if not item.get('labels',len(item['series'])*len(pairs)<=8 and kind!='line'):
+            rec['manual'].append('no labels: visually compare marks and axis');continue
+        if len(item['series'])!=1:
+            rec['manual'].append('compare grouped labels and series colors');continue
+        for k,((label,value),mark) in enumerate(zip(pairs,marks)):
+            delta=min([abs(mark-z) for n,z in enumerate(marks) if n!=k] or [h if coord==2 else w])
+            candidates=[]
+            for t in inside:
+                if abs(mark-t[coord])>max(4,delta*.23) or t[0]==clean(label):continue
+                try:num=number(t[0].replace(',',''))
+                except ValueError:continue
+                candidates.append(str(num))
+            target=number(value)
+            fmt=item.get('format','General')
+            if fmt!='General':
+                from decimal import Decimal,ROUND_HALF_UP
+                target=target.quantize(Decimal(1).scaleb(-len(fmt.partition('.')[2])),rounding=ROUND_HALF_UP)
+            match=any(number(c)==target for c in candidates)
+            rec['measured'].append(dict(category=label,expected=str(target),nearby=candidates,match=match))
+            if not match:issues.append(prefix+f'{label}: inspect value {target}, nearby {candidates}')
+    return results
+
 def audit(ppt,plan,doc,report):
     from evidence import assess,source_pages,exact_phrase
     package_data=package(ppt); info=inventory(package_data); template=Path(plan.get('template') or plan['start']); orig=package(template)
@@ -139,7 +222,9 @@ def audit(ppt,plan,doc,report):
     if shutil.which('fc-match'):
         for style in list(plan.get('styles',{}).values())+[s for p in plan['pages'] for s in p.get('items',[])]:
             for k in ('latin','ea'):
-                if style.get(k): match[style[k]]=cmd(['fc-match','-f','%{family}',style[k]])
+                if style.get(k) and style[k] not in match and not style[k].startswith('+'):
+                    try:match[style[k]]=cmd(['fc-match','-f','%{family}',style[k]])
+                    except Exception as err:flags.append('font discovery unavailable: '+str(err))
         report['font_matches']=match
         for name,actual in match.items():
             if norm(name) not in norm(actual): flags.append('font fallback '+name+' => '+actual)
@@ -174,11 +259,22 @@ def audit(ppt,plan,doc,report):
             except Exception as ex:
                 record['quote_check']='unknown';issues.append('source read '+str(ex))
         preview=doc[i-1] if doc is not None and i<=len(doc) else None
+        if p.get('sample_info'):
+            from sample import compare
+            compare(orig,package_data,s,p,preview,issues)
         from alignment import inspect_page
         rec['objects']=inspect_page(package_data,s,plan,i,info,issues,preview)
         if preview:
+            from legibility import inspect, reconcile
+            prepared=[{**plan.get('styles',{}).get(o['role'],{}),**o} for o in p.get('items',[])]
+            for row in rec['objects']:
+                pos=next((j for j,k in enumerate(prepared,2) if str(k.get('id',j))==row['id']),None)
+                if pos is not None:inspect(row,preview,prepared[pos-2],issues)
+            if not plan.get('edits'):rec['fit_observations']=reconcile(rec,prepared,rec['objects'])
             rec['export']={k:v for k,v in preview.items() if k not in ('text','words','spans')}
-            rec['export']['cells']=check_pdf_cells(parse(package_data[s['path']]),preview,issues)
+            tree=parse(package_data[s['path']])
+            rec['export']['cells']=check_pdf_cells(tree,preview,issues)
+            rec['export']['charts']=check_pdf_charts(tree,preview,p,issues)
             if preview.get('edges'): issues.append('text outside PDF')
             if '\ufffd' in preview['text']: issues.append('replacement glyph')
             if 'size_pt' in preview and any(abs(b/12700-a)>1.5 for a,b in zip(preview['size_pt'],info['size_emu'])): issues.append('PDF size')
@@ -199,7 +295,13 @@ def audit(ppt,plan,doc,report):
             values=[str(c) for row in item.get('table',[]) for c in row]+[item.get('text','')]
             for val in values:
                 if norm(val) not in norm(s['text']): issues.append('PPT text '+val[:50])
-                if preview and norm(val) not in norm(preview['text']): issues.append('PDF text '+val[:50])
+                # Poppler interleaves neighbouring columns in plain text. Use the verified object region.
+                if preview and norm(val) not in norm(preview['text']):
+                    oid=str(item.get('id',k+2))
+                    hit=any(o['id']==oid and o.get('pdf_region_match') for o in rec['objects'])
+                    cell=any(t['id']==oid and t['match'] and norm(t['expected'])==norm(val)
+                             for t in rec['export']['cells'])
+                    if not (hit or cell):issues.append('PDF text '+val[:50])
             if role in ('title','folio','footer','subtitle') and layouts:
                 a=layouts['pages'][i-1]['items'][k];checks[str(layout)+' '+role].add(str((a['box'],a['pt'],item.get('color'),item.get('ea'),item.get('latin'))))
     for key,v in checks.items():
@@ -214,9 +316,15 @@ def run(args):
     path=ppt.with_suffix('.review.json'); doc=None;start=time.monotonic()
     try:
         if not args.pdf: report['renderer']=render(ppt)
-        else:report['renderer']={'provided_pdf':str(args.pdf)}
+        else:
+            report['renderer']={'provided_pdf':str(args.pdf)}
+            if getattr(args,'pdf_engine',None):report['renderer']['reported_engine']=args.pdf_engine
         f=Path(args.pdf) if args.pdf else ppt.with_suffix('.pdf')
         report['pdf_path']=str(f)
+        if pdf:
+            with pdf.open(f) as opened:
+                report['renderer']['pdf_metadata']={k:v for k,v in (opened.metadata or {}).items()
+                                                   if k in ('producer','creator') and v}
         report['preview_files']=[]
         report['pdf_sha256']=sha(f.read_bytes())
         with tempfile.TemporaryDirectory(dir=folder.parent) as td:
@@ -249,4 +357,4 @@ if __name__=='__main__':
     if sys.argv[1]=='extract':extract(Path(sys.argv[2]),Path(sys.argv[3]))
     elif sys.argv[1]=='crop':crop(Path(sys.argv[2]),int(sys.argv[3]),list(map(float,sys.argv[4:8])),Path(sys.argv[8]))
     else:
-        a=argparse.ArgumentParser();a.add_argument('deck');a.add_argument('--pdf');a.add_argument('--plan');run(a.parse_args())
+        a=argparse.ArgumentParser();a.add_argument('deck');a.add_argument('--pdf');a.add_argument('--pdf-engine');a.add_argument('--plan');run(a.parse_args())

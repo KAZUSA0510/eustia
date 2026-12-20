@@ -1,10 +1,37 @@
-# 操作说明 · 2.0
+# 操作说明 · 3.0
 
 适合有真实目标模板的科研组会、答辩、跨学科限时报告。输入和成稿可含二进制；Skill 安装目录只有文本。本项目保留首版模板工具，复用作者同系列的证据、原稿编辑和复查脚本，按 ECMA-376 Transitional 格式读写，路径相对当前工作目录解析。只使用已获授权的本地文件，不抓取外链，不运行宏。
 
-## 2.0 关键接口
+## 关键接口
 
-运行时只需要本目录。常规输入、生成和结构回读可用 Python 3.9+ 标准库，PDF 解析与导出依赖见下文。先从 `example/plan.json` 仿写。当前独立版在上一版源码上实现，部署不需要旧目录或外部 Skill。保留原始计划，运行命令一律传原计划，`*.evidence.json` 是展开快照。路径从启动命令的工作目录解析，输入使用绝对路径最稳妥。正式运行不执行样例。
+Skill 不依赖同仓库的其他目录。常规输入、生成和结构回读可用 Python 3.9+ 标准库，PDF 解析与导出依赖见下文。先从 `example/plan.json` 仿写。当前独立版在上一版源码上实现，部署不需要旧目录或外部 Skill。保留原始计划，运行命令一律传原计划，`*.evidence.json` 是展开快照。路径从启动命令的工作目录解析，输入使用绝对路径最稳妥。正式运行不执行样例。下列接口段落中的 S 指 `/skills/weekly-skill/scripts`。在部署示例中 S 重设为 Skill 根目录。
+
+### 选版、复用与交付
+
+- 设置页面 "layout":"auto"，或对指定 layout 设置 "fit":true。items 中可省略 idx，脚本按角色、槽类型、内容大小与空间约束匹配。顶层或每页可写 "layouts":[2,4] 限定候选，"reserve":[[84,2,11,6]] 表示预留矩形百分数。先保证不重叠、无越界和保留区冲突，再比较估算排字风险、角色匹配、图片留白和闲置槽。每版最多搜索 4000 个状态。自动分配只考虑横向常规布局，横排和竖排混合时人工确认。人工指定 box 的对象不占用槽，除非同时指定 idx。完全手动排版时 reserve 与小型装饰冲突会记录在 *.layout.json。读取 placement 的候选及风险，不能放置时检查冲突项，按实际模板给多出的图注等对象安排 box。先写源计划再用 `python3 -B "$S/scripts/layout.py" plan.json slots.json` 查看，使用新文件名，不用 slots.json 替代计划。
+- 同模板样例页可写 "sample":{"page":1,"keep":[5,7],"background":true}，从样例页继承其真正的版式，按需保留指定的无文字、无占位静态图形和位图，以及该页独有的背景。每个 item 用 sample_id 复用目标样例对象的 idx 和原始几何。ID 查 template.json，不复制样例的正文、超链接或动画。图形在内容下层，先审查使用授权、原图是否包含旧数据。组合、旋转、特殊效果、嵌入式矢量和图形内文字应单独核实。保留区仅估计小型图片和文字标志，更复杂的装饰自行加 reserve。
+- 可新建原生图。直接使用 {"role":"chart","chart":"column","axis":"Time (s)","names":["Time"],"series":[[["Old","{{prior}}"],["New","{{current}}"]]]} 并配合自动选版或指定位置。chart 支持 column、bar、line，只接受有序分类和每组完整观测；数值来自原材料，禁止把缺失值补零、连线跨越缺口或从位图估读。单位放到 axis，系列标签用 names，labels 控制数值标签，format 可为 0.00 等定点精度。时间间隔不等时勿用等距分类折线。原文指定误差条或散点关系时保留源图，或迁移原生对象并核实完整性。
+- run.py 还保存输入计划、文件摘要与 *.index.json。若要比较上一轮成稿，顶层另填 previous 路径与 revision_reason，按页序比较变化。previous 与最初的 start 分开。阅读每页 flags、来源、继承和预览，在人工作出判断后按实际合同写映射。例如案例只要求 case_id、deck、pdf、pages、status 时，mapping.json 可以是 {"deck":"@deck","pdf":"@pdf","pages":"@pages","status":"partial"}，case_id 自动补入。用 `python3 -B "$S/scripts/finish.py" /input/case.json /app/output/deck.pptx mapping.json`。为保留旧 result.json，覆盖草稿需加 --replace-draft 并备份。映射只对整个字符串生效。若页对象有其他约束，按真实契约重组字段再写。脚本不能替代目视或判断事实。
+
+- 原稿的每个顶层图片、表格和图表会进入 source_visuals。按实际媒体摘要和裁切参数、表格内容或迁移的原始图表框记录它们的去向。若某个旧对象被删除、重绘或并入文字，在计划顶层给出 "visual_changes":{"2/3":"原第 2 页对象 3 改画到新稿第 4 页，原纵轴单位与原文不符"}。这段文字只说明处置理由，不自动证明正确。组合内单独元素、重复装饰和同图多处复用需人工复查。
+- 案例要求的字段名与内部索引不同时，可逐页选择。下例只是接口示意。@ 后写索引的字段名，@page. 后写页字段。需要原样保留 @ 前缀时用 @@。复杂映射可直接自行组装 JSON。动笔前先打开 *.index.json 看真实数据。自动结果不产生对科学结论或演讲质量的判定。若只完成部分，明确列出未完成项、影响、原因和恢复建议。
+
+~~~json
+{
+  "deck": "@deck",
+  "pdf": "@pdf",
+  "pages": {"$pages": {
+    "slide": "@page.page",
+    "claim": "@page.claim",
+    "sources": "@page.evidence",
+    "notes": "@page.notes",
+    "change": "@page.change",
+    "uncertainty": "@page.uncertainty",
+    "observations": "@page.observed"
+  }},
+  "status": "partial"
+}
+~~~
 
 ### 把数值绑定到组别和单位
 
@@ -39,11 +66,27 @@
 - 原生图表还检查内嵌 XLSX 的普通连续横向或纵向区域，包括类别、系列名和缓存值。公式只核对缓存，须另行复算。动态范围、复合图和工作簿缺失需人工判断。对临床或实验性结果逐项核对单位、分母、比较基准、误差条类型、显著性条件及统计量精度，保留反例。
 - 每页可补充 layout_reason、review_note、acceptance 和 change，明确为何选版、可接受偏差与未决项。保留每次输入计划，复读后把实际发现和修复证据放入结果契约允许的字段。脚本不会代填目视结论。
 
+### 导出可读性与来源核查
+
+- 有 PyMuPDF 时，按 PDF 字符区间在本页真实预览采样。单一 RGB 至少占采样点的 55% 才估计前景色与局部背景的亮度比。常规正文低于 4.5、大字低于 3 提醒复核，标题小于 18 pt、正文小于 14 pt、图注小于 11 pt、表格小于 10 pt 为宽松的异常提醒。可在 item 或 styles 中设 min_pt、min_contrast。页码和页脚默认只记录对比度。照片、渐变、透明叠加、表格边线和遮挡可使采样失真。表中 sampled 小于 total 时尤其需要补查。以上启发式阈值不是题目的强制评分线。
+- 当文字在目标区域完整出现，度量字号相符，边界未超出容差，且该 role 在本页唯一，估算排字风险移入 fit_observations，保留原预警。PDF 跨框判据留出 2 pt 或 0.21 倍字号的字体度量误差，取较大值。Poppler 回退按词坐标分别核对各框，避免双栏按行串读；没有足够数据时不报告颜色或精确字号已验证。
+- 讲稿仅对和 seconds 一致的开头时间标注如【45 秒】或 [45 s] 免作研究读数。图表编号需有本页证据，图文定位还用原始物理页文本核对显式的 Figure、Table、图、表及简单子图编号。扫描件、跨页图注、多面板和编号重排需逐图标注。页上找到相同编号仅支持定位，不能证明该图就是主张依据。
+- 实际编辑必须从未展开的计划复跑。保留 bindings，避免派生数字失去计算过程。若在构建与外部 PDF 复核之间替换了脚本、原稿、输入计划或审查文件，重新构建一次新版本。软件缺失时记录可恢复路径，不把手工 PDF 冒充 Office 导出。
+
 ### 本地对照
 
 `python3 -B example/compare.py --report checks.json` 在内存注入 12 个错误并运行两项正常对照，无需额外库。对早期版本用 `--engine 旧版Skill目录` 指向含 scripts 的根目录。两个版本在相同计划上逐例比较，旧版存在漏检时返回 1。若评估真实使用增益，固定相同模型、输入、模板、任务和预算，分别记录每次页级错误、返工页、用时与未交付项，再比较重复运行分布。脚本单元测试不代表 Agent 或正式评测增益。
 
 在示例工作目录完成下节运行后，执行 `python3 -B "$S/example/probe.py" out/talk.pptx --out checks-objects.json`，对原版双栏示例的临时副本逐项注入成稿错误。脚本依赖未改动的示例结构、计划、模板、source.txt 与同名真实 PDF，检查前不传 layout 日志。比较旧版可追加 `--engine 旧版目录`，要求提供相同的 review.audit 接口。退出 1 表示存在漏报或误报。此测试及 compare.py 均只供本地自查。正式运行只用案例输入。
+
+对照专用的 example/transfer.py 从同一虚构输入生成 8 份测试稿，故意包括白底白字和超框负例，不能交作实际成果。在下文示例工作目录用 Skill 根目录作为 S。构建只运行一次，分别由同一引擎导出，之后用两个版本的检测器读取同一批 PPTX、PDF 和展开的计划。另有 6 条仅检查证据计划的试验。返回 1 表示存在漏报或误报。
+
+~~~sh
+python3 -B "$S/example/transfer.py" build probes
+soffice --headless --convert-to pdf:impress_pdf_Export --outdir probes probes/*.pptx
+python3 -B "$S/example/transfer.py" compare probes --out check.json
+# 仅在拥有兼容版检测器时追加 --engine 旧版Skill根目录
+~~~
 
 ## 部署与复跑
 
@@ -56,7 +99,8 @@ S=/skills/weekly-skill
 mkdir -p /app/work/demo
 cd /app/work/demo
 cp "$S/example/plan.json" "$S/example/source.txt" .
-# 将标准主题空白演示放在当前目录，命名 template.pptx
+# 在新示例目录中使用 python-pptx 1.0.2 的标准空白演示，或自行提供对应文件
+python3 -c 'from pptx import Presentation; Presentation().save("template.pptx")'
 python3 -B "$S/scripts/deck.py" inspect template.pptx inventory.json
 python3 -B "$S/scripts/run.py" plan.json out/talk.pptx
 
@@ -86,7 +130,7 @@ python3 -B "$S/scripts/run.py" plan.json out/talk.pptx
 
 ## 从源值到演讲备注
 
-正式执行阶段使用预装工具。Excel 引文可选 openpyxl 3.1+。示例的 source.txt 是虚构计时记录，plan.json 的两个来源值通过 `{{prior}}`、`{{current}}` 复用于表格与备注，`{{saving}}` 由十进制减法产生。
+正式执行阶段使用预装工具。Excel 引文使用标准库读取物理行列及存储的值，不重算公式或推断格式。示例的 source.txt 是虚构计时记录，plan.json 的两个来源值通过 `{{prior}}`、`{{current}}` 复用于表格与备注，`{{saving}}` 由十进制减法产生。
 
 ```json
 {
@@ -99,8 +143,8 @@ python3 -B "$S/scripts/run.py" plan.json out/talk.pptx
 ```
 
 - `bindings` 可省略，放在顶层，先定义输入再定义派生值。`quote` 必须命中声明的来源页，`value` 按字符串保留精度，避免将 24 中的 4 当成独立值。多个数在同一句时，手工核对对象、条件和单位。计算参数为无单位数字字符串，明确同量纲后才计算。支持 +、-、*、/ 和 pct_change（从第一项变为第二项的相对变化百分数），`places` 使用十进制四舍五入。分母为零即停止。百分号和计量单位在文本中明确写出。误差、置信区间、有效数字和方向须另查。
-- CSV 可用 `{"source":"runs.csv","locator":"New / Time (s)","cell":[3,2],"value":"24"}`，行列从 1 起并计入表头，TSV 另设 `delimiter` 为制表符。PDF、PPTX 和 XLSX 的 quote 指向从 1 起的物理页、幻灯片或工作表，必须填 `page`。DOCX 提取段落，Excel 读取缓存结果，缺缓存不得猜算。表数据有合并单元、公式或多行时核对原件。图证即便无引文也要有位置和人工核查说明。
-- 每页提供真实 evidence。若引用绑定值，展开器会补充直接及间接的值来源。`python3 -B "$S/scripts/evidence.py" plan.json ready.json` 可单独预检，不写 PPT。`*.check.json` 汇总引文命中、超时、未找到来源的数值等。数字扫描包括页主张、文本、表格与计划讲稿，图像像素、图表缓存和组合公式不在扫描范围。参考文献号、范围、计时、聚合表或百分号可能触发误报，逐条说明原因。不能用空引文、裁剪数字或降低精度清除告警。
+- CSV 可用 `{"source":"runs.csv","locator":"New / Time (s)","cell":[3,2],"value":"24"}`，行列从 1 起并计入表头，TSV 中 `delimiter` 默认为制表符。PDF、PPTX 和 XLSX 的 quote 指向从 1 起的物理页、幻灯片或工作表，必须填 `page`。DOCX 提取段落，Excel 读取缓存结果，缺缓存不得猜算。表数据有合并单元、公式或多行时核对原件。图证即便无引文也要有位置和人工核查说明。
+- 每页提供真实 evidence。若引用绑定值，展开器会补充直接及间接的值来源。`python3 -B "$S/scripts/evidence.py" plan.json ready.json` 可单独预检，不写 PPT。`*.check.json` 汇总引文命中、超时、未找到来源的数值等。数字扫描包括页主张、文本、表格与计划讲稿，图表 series 中的数值也会扫描，图片内文字和复杂组合公式需另核对。参考文献号、范围、计时、聚合表或百分号可能触发误报，逐条说明原因。不能用空引文、裁剪数字或降低精度清除告警。
 
 ## 局部修改与版本对照
 
@@ -124,7 +168,7 @@ python3 -B "$S/scripts/edit.py" changes.json revision/talk.pptx
 
 独立 edit.py 只写 PPTX 和 `*.diff.json`。要全流程复核，给 changes.json 增补 case_id、expected_count、seconds 以及 `pages`，每页至少有 role、claim、seconds、完整的更新后 notes、evidence、uncertainty，按需指定 layout 和 items。用 `run.py changes.json revision2/talk.pptx` 改稿与审查。若沿用旧版计划，要同时修正 items 和讲稿，防止拿旧预期检查新稿。
 
-`id` 是 inspect 的顶层对象 id，并非占位符 idx。`page` 从 1 开始。可用 `start_sha256` 锁定底稿。指定片段在所在页或对象中必须唯一，按列表依次操作；不能跨段或覆盖自动字段。原生表格、文本框、已有备注支持同段跨 run 定位，替换文字采用首个 run 的样式，其余节点保留。复杂混合样式需缩小片段并复核。签名包、宏、SmartArt、组合图的内部选择、增删页、新增备注、修改图表引用及外链工作簿不适用此模式。文件中的旧缩略图不代表正式导出，以重新渲染为准。恢复时从未改动的原件和上一次计划再跑。
+`id` 是 inspect 的顶层对象 id，并非占位符 idx。`page` 从 1 开始。可用 `start_sha256` 锁定底稿。指定片段在所在页或对象中必须唯一，按列表依次操作；不能跨段或覆盖自动字段。原生表格、文本框、已有备注支持同段跨 run 定位，替换文字采用首个 run 的样式，其余节点保留。复杂混合样式需缩小片段并复核。指定 cell 为一基行列可限定原生表格的非合并单元格。用 {"page":2,"part":"notes","sync":true,"reason":"同步本页证据"} 新增或同步整页讲稿并保留链接。替换一张未裁切的位图时写 page、id、old_sha256、image、alt、reason；旧媒体仍会保留，勿用于脱敏。签名包、宏、SmartArt、组合图的内部选择、增删页、修改图表引用及外链工作簿不适用此模式。文件中的旧缩略图不代表正式导出，以重新渲染为准。恢复时从未改动的原件和上一次计划再跑。
 
 ## 文件与运行边界
 
