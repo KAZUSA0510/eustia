@@ -1,0 +1,71 @@
+{
+  "case_id": "illustration-hood",
+  "audience": "仪器组例会，决定是否安排扩大测试",
+  "template": "template.pptx",
+  "expected_count": 4, "seconds": 100,
+  "sources": {"main": "paper.txt"},
+  "reading": {"main": {"pages": "1", "scope": "短文全文，含定义、结果与限制"}},
+  "full_reading": true,
+  "refs": {
+    "q": {"source": "main", "locator": "问题", "lines": [3,3], "kind": "question"},
+    "design": {"source": "main", "locator": "方法与终点", "lines": [4,5], "kind": "method"},
+    "bare": {"source": "main", "locator": "表 1 裸机行", "lines": [7,7], "kind": "measurement"},
+    "hood": {"source": "main", "locator": "表 1 加罩行", "lines": [8,8], "kind": "measurement"},
+    "bound": {"source": "main", "locator": "限制与讨论", "lines": [9,10], "kind": "limitation", "required": true}
+  },
+  "bindings": {
+    "off": {"ref":"bare","value":"82","group":"裸机","unit":"%","metric":"首次识读率","condition":"固定灯位"},
+    "on":  {"ref":"hood","value":"91","group":"加罩","unit":"%","metric":"首次识读率","condition":"固定灯位"},
+    "gap": {"op":"-","args":["on","off"]}
+  },
+  "cue_time": true, "folio": true,
+  "styles": {
+    "body":{"pt":22,"anchor":"ctr","space_after":12,"color":"dk2"},
+    "title":{"pt":30,"bold":true,"color":"dk2","align":"l"},
+    "cover":{"pt":36,"bold":true,"color":"dk2"},
+    "subtitle":{"pt":21,"color":"dk2"},
+    "footer":{"pt":12,"align":"ctr","color":"dk2"},
+    "folio":{"pt":12,"align":"r","color":"dk2"}
+  },
+  "required_roles": ["question","design","finding","limit"],
+  "pages": [
+    {
+      "cover":true, "seconds":12, "role":"question","claim_type":"question",
+      "claim":"遮光罩能改善首次识读吗？",
+      "body":"固定灯位下的条码测试  /  虚构示例",
+      "notes":"扫码失败后可以重试。这次只关心首次扫描能否直接读对。",
+      "transition":"先看两种配置如何比较。",
+      "uncertainty":"问题限定在强反光环境。","evidence":["q","design"]
+    },
+    {
+      "seconds":26,"role":"design","claim_type":"method",
+      "claim":"两种配置扫同一批条码",
+      "body":["固定灯位，随机安排测试次序","同一批 200 张条码分别测试裸机和加罩配置","首次识读率只计首次扫描就读对的条码"],
+      "notes":"这里的分母是这批条码总数。即便重复扫描后能够读对，只要首次失败，就不能算入成功数。让每张条码经历两种配置，有助于比较同一批样本。",
+      "transition":"用这个定义看两组的成功比例。",
+      "credit":"示例短文 · 方法与终点",
+      "uncertainty":"测试条件限定为固定灯位。","evidence":["design","bare","hood"]
+    },
+    {
+      "seconds":34,"role":"finding","claim_type":"result",
+      "expect":{"visible":["9 个百分点","82%","91%","表 1"],"spoken":["164 张","182 张"],"refs":["bare","hood","bound"],"objects":{"table":1},"exclude":["9% 增幅"]},
+      "claim":"加罩后首次识读率高出 {{gap}} 个百分点",
+      "comparison":{"left":"on","relation":">","right":"off","difference":"gap"},
+      "visual":{"role":"data","idx":1,"box":[5,36,44,35],"table":[["配置","首次识读率"],["裸机","{{off}}%"],["加罩","{{on}}%"]],"pt":19,"widths":[4,6],"refs":["bare","hood"]},
+      "layout_reason":"按示例母版双栏位置保留左槽编号，将三行表格在槽内收至正文高度。",
+      "body":["两组分母相同","差值按两个比例相减","没有记录单张条码的变化"],
+      "notes":"从表的上行读到下行，裸机首次读对 164 张，加罩时读对 182 张。两个比例相减得到 {{gap}} 个百分点。汇总数无法告诉我们哪些条码从失败变成了成功，也看不出反方向变化有多少。",
+      "transition":"因此要区分本批结果与更换环境后的预期。",
+      "credit":"示例短文 · 表 1",
+      "uncertainty":"未记录配对明细，不能据此作配对显著性判断。","evidence":["bare","hood","bound"]
+    },
+    {
+      "seconds":28,"role":"limit","claim_type":"interpretation",
+      "claim":"换个灯位，差异还会保留吗？",
+      "body":["本批条码在加罩时首次识读率较高","一台读头、一个灯位，尚不能外推","建议换灯位复测，并保存逐张结果"],
+      "notes":"这次比较给出了继续测试的理由。建议下一轮保留每张条码在两种配置下的结果，再改变照明条件，判断优势在哪些条件下出现。复测是建议，尚未执行。",
+      "credit":"示例短文 · 表 1 及讨论",
+      "uncertainty":"结论范围限本批条码与当前设备。","evidence":["bare","hood","bound"]
+    }
+  ]
+}
