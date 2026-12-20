@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sys
 
+from delivery import check as check_figures
 from render import png_check
 from svgkit import has_art, js, need, outpath, parse_svg, read_json, sha, tag, text_list, view
 
@@ -63,7 +64,7 @@ def basic(value, rule, place, notes):
 
 
 def validate_schema(value, schema, notes):
-    if not isinstance(schema, dict) or not ("properties" in schema or "$schema" in schema):
+    if not isinstance(schema, dict) or not any(k in schema for k in ("properties","$schema","allOf","oneOf","anyOf","$ref")):
         return
     def offline(obj):
         if isinstance(obj, list):
@@ -123,7 +124,7 @@ def explicit_contract(contract, result, required, files, notes):
     for section in sections:
         for token in KEYS:
             for name in fields(section.get(token)):
-                if section is contract and EXT.search(name):
+                if section is contract and token == "required" and EXT.search(name) and not re.search(r"\[|^\$\.|^result\.", name):
                     files.add(name)
                 else:
                     required.add(name)
@@ -179,7 +180,39 @@ def result_paths(obj, folder, where="result", field="", seen=None):
     return seen
 
 
-def run(case_path, out, report=None, keys=(), must=()):
+def check_field(result, field):
+    """Support literal keys and simple contract paths, e.g. figures[].svg or data.items[0].id."""
+    if field in result:
+        return
+    value = field.removeprefix("$.")
+    if value.startswith("result.json."):
+        value = value[len("result.json."):]
+    if value.startswith("result.") and "result" not in result:
+        value = value[len("result."):]
+    level = [(result,"result")]
+    for token in value.split("."):
+        m = re.fullmatch(r"([^\[\]]+)(?:\[(\d*|\*)\])?", token)
+        need(m is not None, f"unsupported field expression {field}, verify contract manually")
+        name, how = m.groups()
+        children = []
+        for item, loc in level:
+            path = loc+"."+name
+            need(isinstance(item,dict) and name in item, f"missing {path} required by {field}")
+            obj = item[name]
+            if how is None:
+                children.append((obj,path))
+            else:
+                need(isinstance(obj,list), f"{path} needs array")
+                if how in ("", "*"):
+                    children.extend((v,f"{path}[{i}]") for i,v in enumerate(obj))
+                else:
+                    i = int(how)
+                    need(i<len(obj), f"missing {path}[{i}]")
+                    children.append((obj[i],f"{path}[{i}]"))
+        level = children
+
+
+def run(case_path, out, report=None, keys=(), must=(), ledger=None):
     root = Path(out).resolve()
     case = read_json(case_path)
     result = read_json(locate(root, "result.json"))
@@ -187,33 +220,19 @@ def run(case_path, out, report=None, keys=(), must=()):
          and case["case_id"] == result["case_id"], "case_id missing, changed value or type")
     required, files, notes = set(keys), set(must), set()
     explicit_contract(case.get("output_contract"), result, required, files, notes)
-    for field in required:
-        need(field in result, f"missing result field {field}")
+    for field in sorted(required):
+        check_field(result, field)
     for name in sorted(files):
         locate(root, name)
     referenced = result_paths(result, root)
+    record = None
     if report:
         record = read_json(report)
         for name, digest in record["files"].items():
             need(sha(locate(root, name).read_bytes()) == digest, f"changed after build: {name}")
-        # Existing files can still belong to the wrong figure.
-        built = {str(item["id"]): item for item in record.get("figures", [])}
-        listed = result.get("figures", [])
-        if isinstance(listed, list):
-            for i, row in enumerate(listed):
-                if not isinstance(row, dict):
-                    continue
-                fid = str(row.get("figure_id", row.get("id","")))
-                if fid in built:
-                    for k in ("svg", "png"):
-                        actual = row.get(k, row.get(k+"_path"))
-                        expected = built[fid].get(k)
-                        if isinstance(actual, str) and expected and EXT.search(actual):
-                            need(locate(root, actual) == locate(root, expected),
-                                 f"figures[{i}] points to another figure's {k}")
-                    if "node_count" in row and row["node_count"] != built[fid].get("node_count"):
-                        notes.add(f"check {fid} total node count vs. explicitly mapped slots")
         notes.update(record["warnings"])
+    expected = read_json(ledger) if ledger else None
+    check_figures(case, result, record, expected, lambda name:locate(root,name), notes)
     seen = {}
     for path in sorted(root.rglob("*")):
         need(not path.is_symlink(), "remove output symlink: " + str(path))
@@ -246,10 +265,11 @@ if __name__ == "__main__":
     p.add_argument("case", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--report")
+    p.add_argument("--ledger", help="independent figure ids and required paths, including aliases")
     p.add_argument("--key", action="append", default=[])
     p.add_argument("--file", action="append", default=[])
     a = p.parse_args()
     try:
-        print(js(run(a.case, a.out, a.report, a.key, a.file)).decode())
+        print(js(run(a.case, a.out, a.report, a.key, a.file, a.ledger)).decode())
     except Exception as exc:
         sys.exit(f"Check failed ({type(exc).__name__}): {exc}")

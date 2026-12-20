@@ -187,17 +187,71 @@ def select(root, selector):
     return [e for e in root.iter() if tag(e) == selector]
 
 
-def paint(root, replacements):
-    colors = {k.lower(): str(v) for k, v in replacements.items()}
+def colour(value):
+    """Exact 8-bit sRGB comparison including alpha. Leave opaque syntax (URLs, variables) intact."""
+    s = value.strip()
+    v = s.lower()
+    if re.fullmatch(r"#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})", v):
+        digits = v[1:]
+        if len(digits) <= 4:
+            digits = "".join(c+c for c in digits)
+        return "#" + digits + ("ff" if len(digits) == 6 else "")
+    m = re.fullmatch(r"rgba?\(\s*(.*?)\s*\)", v, re.S)
+    if m:
+        components = re.split(r"\s*[,/]\s*|\s+", m[1])
+        if len(components) in (3, 4):
+            try:
+                def channel(i, c):
+                    scale = 100 if c.endswith("%") else 1 if i == 3 else 255
+                    value = float(c.removesuffix("%")) / scale
+                    need(math.isfinite(value) and 0 <= value <= 1, "color component out of range")
+                    return int(255 * value + .5)
+                digits = "".join("%02x" % channel(i, c) for i, c in enumerate(components))
+                return "#" + digits + ("ff" if len(components)==3 else "")
+            except ValueError:
+                return s
+    if v == "transparent":
+        return "#00000000"
+    return v if v.isalpha() else s
+
+
+def paint(root, replacements, exclude=()):
+    """Scope substitutions to this master, taking the winning inline declaration once."""
+    rules, hits = {}, dict.fromkeys(replacements, 0)
+    for k, v in replacements.items():
+        source = colour(k)
+        need(source not in rules, f"duplicate equivalent paint rule for {k}")
+        rules[source] = k, str(v)
+    skip = set()
+    for key in exclude:
+        found = select(root, "#" + key)
+        need(len(found) == 1, f"missing paint exclusion #{key}")
+        skip.update(found[0].iter())
     for e in root.iter():
+        if e in skip or not rules:
+            continue
+        inline = style_dict(e.get("style",""))
+        modified = False
         for name in PAINT:
-            val = e.get(name, "").lower()
-            if val in colors:
-                e.set(name, colors[val])
-        style = style_dict(e.get("style", ""))
-        delta = {k: colors[v.lower()] for k, v in style.items() if k in PAINT and v.lower() in colors}
-        if delta:
-            set_look(e, delta)
+            value = inline.get(name, e.get(name))
+            if value is None:
+                continue
+            base = re.sub(r"\s*!important\s*$", "", value, flags=re.I)
+            k = colour(base)
+            if k not in rules:
+                continue
+            rule, target = rules[k]
+            hits[rule] += 1
+            if name in inline:
+                inline[name] = target + value[len(base):]
+                modified = True
+                if e.get(name) and colour(e.get(name)) == k:
+                    e.set(name, target)
+            else:
+                e.set(name, target)
+        if modified:
+            e.set("style", ";".join(k+":"+v for k,v in inline.items()))
+    return hits
 
 
 def inline_simple_css(root):
@@ -225,36 +279,51 @@ def inline_simple_css(root):
         e.set("style", ";".join(k + ":" + v for k, v in result.items()))
 
 
+def zero(value):
+    try:
+        return float(re.sub(r"(?:px|pt|%)$", "", value.strip())) <= 0
+    except ValueError:
+        return False
+
+
 def has_art(root):
-    """Catch common empty/hidden sources. Rendering is still necessary for clipping and opacity."""
+    """Reject impossible paint, including inherited opacity and transparent solid colors."""
     ids = {el.get("id"): el for el in root.iter() if el.get("id")}
-    def visible(el, trail, fill="black", stroke="none", via_use=False):
-        if el in trail:
-            return False
-        a = {**el.attrib, **style_dict(el.get("style", ""))}
+    def visible(el, trail, inherited, via_use=False):
         t = tag(el)
-        if t in {"defs", "mask", "clipPath", "marker", "pattern", "metadata", "title", "desc", "style"}:
+        if el in trail or t in {"defs","mask","clipPath","marker","pattern","metadata","title","desc","style"}:
             return False
-        if (t == "symbol" and not via_use) or a.get("display") == "none" or a.get("visibility") in ("hidden", "collapse"):
+        if t == "symbol" and not via_use:
             return False
-        if re.fullmatch(r"0*(?:\.0+)?%?", a.get("opacity", "1")):
+        direct = {**el.attrib, **style_dict(el.get("style", ""))}
+        if direct.get("display","").strip() == "none" or zero(direct.get("opacity", "1")):
             return False
-        fill, stroke = a.get("fill", fill), a.get("stroke", stroke)
+        a = dict(inherited)
+        for k in inherited:
+            if direct.get(k,"inherit") not in ("inherit","unset"):
+                a[k] = re.sub(r"\s*!important\s*$", "", direct[k], flags=re.I).strip()
         if t == "use":
             key = el.get("href", el.get("{%s}href" % XL, ""))[1:]
-            return key in ids and visible(ids[key], trail | {el}, fill, stroke, True)
-        if t == "image":
-            return bool(el.get("href") or el.get("{%s}href" % XL))
-        if t in {"path", "rect", "circle", "line", "ellipse", "polyline", "polygon", "text"}:
-            if t == "path" and not a.get("d", "").strip():
+            return key in ids and visible(ids[key], trail | {el}, a, True)
+        if t in {"path", "rect", "circle", "line", "ellipse", "polyline", "polygon", "text", "image"}:
+            if a["visibility"] in ("hidden", "collapse"):
+                return False
+            if t == "image":
+                return bool(el.get("href") or el.get("{%s}href" % XL))
+            if t == "path" and not direct.get("d", "").strip():
                 return False
             if t == "text" and not "".join(el.itertext()).strip():
                 return False
-            if t in ("polyline", "polygon") and not a.get("points"):
+            if t in ("polyline", "polygon") and not direct.get("points"):
                 return False
-            return (fill not in {"none", "transparent"} and t != "line") or stroke not in {"none", "transparent"}
-        return any(visible(child, trail | {el}, fill, stroke) for child in el)
-    return visible(root, set())
+            def ink(key):
+                v = a[key]
+                col = colour(a["color"] if v.lower()=="currentcolor" else v)
+                return col != "none" and not re.fullmatch(r"#[0-9a-f]{6}00", col) and not zero(a[key+"-opacity"])
+            return (t != "line" and ink("fill")) or (ink("stroke") and not zero(a["stroke-width"]))
+        return any(visible(child, trail | {el}, a) for child in el)
+    return visible(root, set(), {"fill":"black","stroke":"none","color":"black","visibility":"visible",
+                                 "fill-opacity":"1","stroke-opacity":"1","stroke-width":"1"})
 
 
 def extract(raw, spec):
@@ -286,7 +355,6 @@ def extract(raw, spec):
         return g, [0, 0, w, h], mime
     root = parse_svg(raw)
     inline_simple_css(root)
-    paint(root, spec.get("paint", {}))
     if spec.get("fragment"):
         matches = select(root, "#" + spec["fragment"])
         need(len(matches) == 1, "missing fragment " + spec["fragment"])
@@ -312,6 +380,9 @@ def extract(raw, spec):
     root.tail = None
     for key in ("viewBox", "width", "height", "x", "y", "version", "preserveAspectRatio"):
         root.attrib.pop(key, None)
+    hits = paint(root, spec.get("paint", {}), spec.get("paint_exclude", []))
+    if hits:
+        spec["paint_hits"] = hits
     guard(root)
     need(has_art(root), "empty, hidden or definition-only SVG asset")
     return root, vb, "svg"

@@ -6,6 +6,7 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
+from geometry import markers, style_for
 from svgkit import (SVG, XL, add, canvas_box, fmt, guard, need, parse_svg, prefix, select,
                     set_look, sha, style_dict, tag, text_list, vals, view, xml)
 
@@ -106,17 +107,22 @@ def exact(root, element_id):
 
 def source_edges(root, refs, node_ids):
     records = []
+    parents = {e:p for p in root.iter() for e in p}
     for ref in refs:
         need(ref["from"] in node_ids and ref["to"] in node_ids, "unknown source_nodes in source_edges")
         targets = select(root, ref["select"])
         need(len(targets) == 1 or "index" in ref, "give unique edge selector or zero-based index")
         el = targets[ref.get("index", 0)]
-        attrs = {**el.attrib, **style_dict(el.get("style",""))}
+        attrs = dict(el.attrib)
+        inherited = style_for(el, parents)
+        attrs.update({k:inherited[k] for k in ("stroke","stroke-width","stroke-dasharray","marker-start",
+                                              "marker-end","stroke-linecap","stroke-linejoin") if k in inherited})
+        observed = markers(inherited)
         record = {k:attrs[k] for k in ("id","d","points","x1","x2","y1","y2","stroke","stroke-width",
-                  "stroke-dasharray","marker-start","marker-end","transform") if k in attrs}
-        record.update(ref)
-        start, end = [attrs.get("marker-"+k, "none") != "none" for k in ("start","end")]
-        record.setdefault("arrow", "both" if start and end else "start" if start else "end" if end else "none")
+                  "stroke-linecap","stroke-linejoin","stroke-dasharray","marker-start","marker-end","transform") if k in attrs}
+        record.update({k:ref[k] for k in ("select","from","to","index","arrow") if k in ref})
+        record.setdefault("arrow", observed)
+        need(record["arrow"] in {"start","end","both","none"}, "invalid arrow for "+ref["select"])
         records.append(record)
     return records
 
@@ -276,6 +282,7 @@ class Figure:
             need(len(edge) == 2, "edge must contain source and target")
             edge = {"from": edge[0], "to": edge[1]}
         a, b = edge["from"], edge["to"]
+        need(a in self.boxes and b in self.boxes, f"unknown edge endpoint {a} -> {b}")
         box1, box2 = self.boxes[a], self.boxes[b]
         self.edges.append([a, b])
         s = self.st
@@ -380,7 +387,8 @@ class Figure:
                 "node_count": len(nodes), "stages": [n["stage"] for n in nodes],
                 "node_assets": {str(n["id"]):n["assets"] for n in self.log},
                 "asset_counts": dict(Counter(k for row in self.log for k in row["assets"])),
-                "labels": text_list(self.root), "nodes": self.log}
+                "labels": text_list(self.root), "nodes": self.log,
+                "node_labels": {str(n["id"]):n["label"] for n in self.log if "label" in n}}
         if not self.original or "source_edges" in f:
             info.update(edges=self.edges, connectors=self.connectors, arrows=[c["arrow"] for c in self.connectors])
         if self.original:
